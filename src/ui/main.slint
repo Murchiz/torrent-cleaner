@@ -1,0 +1,912 @@
+import { LineEdit, ListView, CheckBox, Palette as Widgets } from "std-widgets.slint";
+
+export struct LibraryRow { name: string, hash: string, path: string, status: string }
+export enum PieceKind { valid, mismatch, missing, unavailable, downloading }
+export struct FileSpan { path: string, bytes: string }
+export struct PiecePage {
+    total: int, valid: int, mismatches: int, missing: int, download: string,
+    unavailable: int, downloading: int,
+    first: int, previous-page: int, next-page: int,
+    previous-issue: int, next-issue: int,
+    selected: int, kind: PieceKind, bytes: string,
+    cells: [PieceKind], files: [FileSpan],
+}
+
+export struct FileItem {
+    path: string,
+    current: string,
+    expected: string,
+    change: string,
+    kind: string,
+    warning: bool,
+    selected: bool,
+}
+
+global Palette {
+    out property <bool> dark: Widgets.color-scheme == ColorScheme.dark;
+    out property <color> canvas: dark ? #10171e : #f2f6f5;
+    out property <color> surface: dark ? #19232d : white;
+    out property <color> header: dark ? #222f3b : #f4f7f7;
+    out property <color> ink: dark ? #edf5f6 : #182f37;
+    out property <color> muted: dark ? #acbdc9 : #576e75;
+    out property <color> line: dark ? #334452 : #d9e3e3;
+    out property <color> accent: dark ? #6ce4c6 : #006f64;
+    out property <color> on-fill: dark ? #102027 : white;
+    out property <color> mint: dark ? #203f40 : #e3f5ef;
+    out property <color> selected: dark ? #193437 : #effaf6;
+    out property <color> hover: dark ? #6ce4c614 : #006f640d;
+    out property <color> danger: dark ? #ff918c : #b33836;
+    out property <color> missing: dark ? #ffc477 : #a45c00;
+    out property <color> disabled: dark ? #27343f : #e1e8e8;
+    out property <color> disabled-ink: dark ? #93a6b3 : #65797e;
+    out property <color> focus-ring: dark ? #75caff : #269fba;
+}
+
+component Label inherits Text {
+    color: Palette.ink;
+    font-size: 14px;
+    vertical-alignment: center;
+}
+
+component Card inherits Rectangle {
+    background: Palette.surface;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Palette.line;
+}
+
+component Action inherits Rectangle {
+    in property <string> caption;
+    in property <bool> enabled: true;
+    in property <color> fill: Palette.accent;
+    in property <color> foreground: Palette.on-fill;
+    callback clicked <=> hit.clicked;
+    height: 40px;
+    min-width: 116px;
+    border-radius: 9px;
+    background: !root.enabled ? Palette.disabled : hit.pressed ? root.fill.darker(18%) :
+        hit.has-hover ? (Palette.dark ? root.fill.brighter(12%) : root.fill.darker(7%)) : root.fill;
+    accessible-role: button;
+    accessible-label: root.caption;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    border-width: focus.has-focus ? 2px : 0px;
+    border-color: Palette.focus-ring;
+    focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == " " || event.text == "\n" {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    Label {
+        text: root.caption;
+        color: root.enabled ? root.foreground : Palette.disabled-ink;
+        font-weight: 600;
+        horizontal-alignment: center;
+    }
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+    }
+}
+
+component Source inherits Card {
+    in property <string> caption;
+    in property <string> location;
+    in property <string> hint;
+    in property <bool> folder;
+    in property <bool> enabled;
+    callback browse();
+    height: 88px;
+    preferred-width: 360px;
+    horizontal-stretch: 1;
+    HorizontalLayout {
+        padding: 16px;
+        spacing: 12px;
+        Rectangle {
+            width: 26px;
+            Path {
+                y: (parent.height - self.height) / 2;
+                width: 24px;
+                height: 24px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                stroke: Palette.accent;
+                stroke-width: 1.8px;
+                MoveTo { x: 2; y: 5; }
+                LineTo { x: 9; y: 5; }
+                LineTo { x: 12; y: 8; }
+                LineTo { x: 22; y: 8; }
+                LineTo { x: 22; y: 20; }
+                LineTo { x: 2; y: 20; }
+                LineTo { x: 2; y: 5; }
+                visible: root.folder;
+            }
+            Path {
+                visible: !root.folder;
+                y: (parent.height - self.height) / 2;
+                width: 24px;
+                height: 24px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                stroke: Palette.accent;
+                stroke-width: 1.8px;
+                commands: "M5 2 H14 L20 8 V22 H5 Z M14 2 V8 H20 M9 13 H16 M9 17 H14";
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            Label { text: root.caption; font-weight: 700; }
+            Label {
+                text: root.location == "" ? root.hint : root.location;
+                color: Palette.muted;
+                font-size: 13px;
+                overflow: elide;
+            }
+        }
+        Rectangle {
+            width: 88px;
+            Action {
+                y: (parent.height - self.height) / 2;
+                min-width: 88px;
+                caption: root.location == "" ? "Browse" : "Change";
+                fill: Palette.mint;
+                foreground: Palette.accent;
+                enabled: root.enabled;
+                clicked => { root.browse(); }
+            }
+        }
+    }
+}
+
+component PieceInspector inherits Rectangle {
+    in property <PiecePage> page;
+    in property <bool> client-map;
+    in property <bool> checked;
+    in property <string> torrent-name;
+    private property <bool> confirm-repair;
+    callback client-check(bool);
+    callback close();
+    callback inspect(int);
+    pure function tint(state: PieceKind) -> color {
+        return state == PieceKind.valid ? Palette.accent :
+            state == PieceKind.downloading ? Palette.focus-ring :
+            state == PieceKind.mismatch ? Palette.danger : Palette.missing;
+    }
+    pure function description(state: PieceKind) -> string {
+        return state == PieceKind.valid ? (root.client-map ? "Available" : "Valid") :
+            state == PieceKind.unavailable ? "Unavailable" :
+            state == PieceKind.downloading ? "Downloading" :
+            state == PieceKind.missing ? "Missing data" : "Hash mismatch";
+    }
+
+    VerticalLayout {
+        padding: 24px;
+        spacing: 12px;
+        HorizontalLayout {
+            height: 40px;
+            spacing: 14px;
+            Action {
+                caption: "‹  Back";
+                fill: Palette.surface;
+                foreground: Palette.ink;
+                clicked => { root.close(); }
+            }
+            Label { text: "Piece inspector"; font-size: 24px; font-weight: 700; }
+            Rectangle { horizontal-stretch: 1; }
+            Label { text: (root.client-map ? (root.checked ? "qBittorrent recheck" : "qBittorrent snapshot") : "Native check") + " · " + root.page.total + " pieces"; color: Palette.muted; }
+        }
+        Card {
+            height: 216px;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                HorizontalLayout {
+                    height: 20px;
+                    spacing: 18px;
+                    Label { text: root.page.valid + (root.client-map ? " available" : " valid"); color: Palette.accent; font-weight: 600; }
+                    Label { text: root.client-map ? root.page.downloading + " downloading" : root.page.mismatches + " mismatched"; color: root.client-map ? Palette.focus-ring : Palette.danger; font-weight: 600; }
+                    Label { text: root.client-map ? root.page.unavailable + " unavailable" : root.page.missing + " missing"; color: Palette.missing; font-weight: 600; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Label { text: "Est. redownload: " + root.page.download; font-weight: 600; }
+                }
+                grid := Rectangle {
+                    for state[i] in root.page.cells: Rectangle {
+                        property <int> number: root.page.first + i;
+                        property <bool> chosen: root.page.selected == self.number;
+                        x: mod(i, 32) * grid.width / 32;
+                        y: floor(i / 32) * grid.height / 4;
+                        width: grid.width / 32;
+                        height: grid.height / 4;
+                        border-radius: 5px;
+                        border-width: self.chosen ? 2px : 0px;
+                        border-color: Palette.ink;
+                        accessible-role: button;
+                        accessible-label: "Piece " + self.number + ": " + root.description(state);
+                        accessible-action-default => { root.inspect(self.number); }
+                        Rectangle {
+                            width: parent.width - 7px;
+                            height: parent.height - 7px;
+                            border-radius: 3px;
+                            background: root.tint(state);
+                            opacity: cell.has-hover || parent.chosen || state != PieceKind.valid ? 1 : 0.58;
+                        }
+                        cell := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.inspect(parent.number); }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    height: 40px;
+                    spacing: 8px;
+                    Label {
+                        text: "Map  " + root.page.first + "–" + (root.page.first + root.page.cells.length - 1);
+                        horizontal-stretch: 1;
+                        color: Palette.muted;
+                    }
+                    Action {
+                        caption: "‹  Prev page"; enabled: root.page.previous-page >= 0;
+                        fill: Palette.header; foreground: Palette.ink;
+                        clicked => { root.inspect(root.page.previous-page); }
+                    }
+                    Action {
+                        caption: "Next page  ›"; enabled: root.page.next-page >= 0;
+                        fill: Palette.header; foreground: Palette.ink;
+                        clicked => { root.inspect(root.page.next-page); }
+                    }
+                    Action {
+                        caption: "‹  Prev issue"; enabled: root.page.previous-issue >= 0;
+                        fill: Palette.mint; foreground: Palette.accent;
+                        clicked => { root.inspect(root.page.previous-issue); }
+                    }
+                    Action {
+                        caption: "Next issue  ›"; enabled: root.page.next-issue >= 0;
+                        fill: Palette.mint; foreground: Palette.accent;
+                        clicked => { root.inspect(root.page.next-issue); }
+                    }
+                }
+            }
+        }
+        Card {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 16px;
+                spacing: 8px;
+                HorizontalLayout {
+                    height: 40px;
+                    spacing: 12px;
+                    Label { text: "Piece " + root.page.selected; font-size: 18px; font-weight: 700; }
+                    Label { text: root.description(root.page.kind); color: root.tint(root.page.kind); }
+                    Rectangle { horizontal-stretch: 1; }
+                    jump := LineEdit {
+                        width: 144px;
+                        placeholder-text: "Piece index";
+                        input-type: number;
+                        accepted => { if go.enabled { go.clicked(); } }
+                    }
+                    go := Action {
+                        caption: "Go to piece";
+                        enabled: jump.text.is-float() && jump.text.to-float() >= 0 &&
+                            jump.text.to-float() < root.page.total && floor(jump.text.to-float()) == jump.text.to-float();
+                        clicked => { root.inspect(round(jump.text.to-float())); jump.text = ""; }
+                    }
+                }
+                Label {
+                    height: 20px;
+                    text: "Torrent bytes " + root.page.bytes + "   •   Zero-based, inclusive ranges";
+                    color: Palette.muted;
+                    font-size: 13px;
+                }
+                Rectangle {
+                    height: 30px;
+                    background: Palette.header;
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 18px;
+                        Label { text: "FILES IN PIECE   " + root.page.files.length; font-size: 11px; color: Palette.muted; }
+                        Label { text: "BYTES WITHIN FILE"; horizontal-alignment: right; font-size: 11px; color: Palette.muted; }
+                    }
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for file in root.page.files: Rectangle {
+                        height: 38px;
+                        HorizontalLayout {
+                            padding-left: 10px; padding-right: 18px; spacing: 14px;
+                            TextInput {
+                                text: file.path; read-only: true; single-line: true;
+                                min-width: 0px; horizontal-stretch: 1;
+                                color: Palette.ink; font-size: 14px; vertical-alignment: center;
+                            }
+                            Label { text: file.bytes; color: Palette.muted; horizontal-alignment: right; }
+                        }
+                    }
+                }
+            }
+        }
+        if root.torrent-name != "": HorizontalLayout {
+            height: 44px;
+            spacing: 8px;
+            Label {
+                text: root.confirm-repair ? "Start this torrent to download unavailable data?\n" + root.torrent-name :
+                    "qBittorrent · " + root.torrent-name + "\nStop the torrent in qBittorrent before rechecking.";
+                font-size: 13px;
+                color: Palette.muted;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Action {
+                width: 138px;
+                caption: root.confirm-repair ? "Cancel" : "Force recheck";
+                fill: Palette.header; foreground: Palette.ink;
+                clicked => {
+                    if root.confirm-repair { root.confirm-repair = false; }
+                    else { root.client-check(false); }
+                }
+            }
+            Action {
+                width: 174px;
+                caption: root.confirm-repair ? "Confirm start" : root.checked ? "Start repair" : "Recheck & repair";
+                enabled: root.page.total > root.page.valid;
+                clicked => {
+                    if root.confirm-repair { root.client-check(true); }
+                    else { root.confirm-repair = true; }
+                }
+            }
+        }
+        if root.torrent-name == "": Label {
+            height: 38px;
+            color: Palette.muted;
+            font-size: 13px;
+            wrap: word-wrap;
+            text: "A shared piece can’t identify which file is damaged. To repair missing or mismatched pieces, force a recheck in your torrent client and resume.";
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Torrent Cleanup";
+    preferred-width: 1000px;
+    preferred-height: 740px;
+    min-width: 800px;
+    min-height: 600px;
+    background: Palette.canvas;
+
+    in property <string> torrent-path;
+    in property <string> folder-path;
+    in property <string> torrent-size;
+    in property <string> status-message: "Choose a torrent and its download folder to begin.";
+    in property <string> piece-status;
+    in property <PiecePage> piece-page;
+    in-out property <bool> inspecting;
+    callback inspect-piece(int);
+    in property <float> progress;
+    in property <bool> busy;
+    in-out property <bool> library-open;
+    in property <string> qb-version;
+    in-out property <string> qb-message;
+    private property <bool> use-key: true;
+    private property <string> qb-user: "admin";
+    in property <[LibraryRow]> qb-rows;
+    in property <bool> qb-monitor;
+    in property <bool> qb-matched;
+    in property <bool> qb-imported;
+    in property <bool> qb-shared;
+    in property <bool> qb-map;
+    in property <bool> qb-checked;
+    in property <string> qb-name;
+    in-out property <bool> qb-auto: true;
+    callback qb-connect(string, bool, string, string, bool);
+    callback qb-disconnect();
+    callback qb-refresh();
+    callback qb-search(string);
+    callback qb-open(string);
+    callback qb-check(bool);
+    callback qb-cancel();
+    in property <bool> ready;
+    in property <bool> has-issues;
+    in property <[FileItem]> items;
+    in property <[FileItem]> manifest;
+    in property <[FileItem]> missing;
+    in property <int> selected-count;
+    in property <string> selected-size;
+    in-out property <int> active-tab;
+    private property <bool> cleanup: root.active-tab == 0;
+    private property <bool> missing-only: root.active-tab == 2;
+    private property <bool> confirming;
+    private property <bool> editable: !root.busy && !root.confirming;
+    private property <[FileItem]> rows: root.cleanup ? root.items : root.missing-only ? root.missing : root.manifest;
+
+    callback select-torrent();
+    callback select-folder();
+    callback delete-selected();
+    callback verify();
+    callback toggle-item(int, bool);
+    callback toggle-all(bool);
+
+    if root.library-open: VerticalLayout {
+        padding: 26px;
+        spacing: 16px;
+        HorizontalLayout {
+            height: 40px;
+            spacing: 14px;
+            Action {
+                caption: "‹  Back";
+                enabled: !root.busy;
+                fill: Palette.surface; foreground: Palette.ink;
+                clicked => { root.library-open = false; root.qb-search(""); }
+            }
+            Label { text: "qBittorrent"; font-size: 24px; font-weight: 700; }
+            Rectangle { horizontal-stretch: 1; }
+            Label { text: root.qb-version == "" ? "Local Web UI" : root.qb-version; color: Palette.accent; }
+            if root.qb-version != "": Action {
+                width: 186px; caption: "Disconnect & forget";
+                enabled: !root.busy;
+                fill: Palette.surface; foreground: Palette.danger;
+                clicked => { root.qb-disconnect(); }
+            }
+        }
+        if root.qb-version == "": Card {
+            height: 338px;
+            VerticalLayout {
+                padding: 24px; spacing: 14px;
+                HorizontalLayout {
+                    height: 40px; spacing: 8px;
+                    Label { text: "Connect to qBittorrent 5"; font-weight: 700; font-size: 19px; horizontal-stretch: 1; }
+                    for method[i] in ["API key", "Password"]: Action {
+                        caption: method; width: 122px;
+                        enabled: !root.busy;
+                        fill: (i == 0) == root.use-key ? Palette.mint : Palette.header;
+                        foreground: (i == 0) == root.use-key ? Palette.accent : Palette.muted;
+                        clicked => {
+                            if root.use-key != (i == 0) {
+                                secret.text = "";
+                                root.use-key = i == 0;
+                                root.qb-message = "";
+                            }
+                        }
+                    }
+                }
+                Label {
+                    text: root.use-key ?
+                        "In qBittorrent 5.3+, enable Tools → Options → Web UI and copy the API key. Paste it without “Bearer”." :
+                        "Use the username and password from qBittorrent → Tools → Options → Web UI.";
+                    wrap: word-wrap; color: Palette.muted;
+                }
+                HorizontalLayout {
+                    height: 40px; spacing: 12px;
+                    Label { text: "127.0.0.1 :"; }
+                    port := LineEdit { enabled: !root.busy; width: 86px; input-type: number; text: "8080"; }
+                    if !root.use-key: LineEdit {
+                        enabled: !root.busy; placeholder-text: "Username"; text <=> root.qb-user;
+                    }
+                    secret := LineEdit {
+                        enabled: !root.busy;
+                        placeholder-text: root.use-key ? "API key" : "Web UI password"; input-type: InputType.password;
+                        accepted => { if login.enabled { login.clicked(); } }
+                    }
+                }
+                HorizontalLayout {
+                    height: 40px; spacing: 12px;
+                    remember := CheckBox { enabled: !root.busy; text: "Save in Windows Credential Manager and reconnect on launch"; }
+                    Rectangle { horizontal-stretch: 1; }
+                    login := Action {
+                        width: 148px;
+                        enabled: !root.busy && (root.use-key || root.qb-user != "") && port.text != "" && secret.text != "";
+                        caption: root.busy ? "Connecting…" : "Connect";
+                        clicked => {
+                            root.qb-connect(port.text, root.use-key, root.qb-user, secret.text, remember.checked);
+                            secret.text = "";
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    height: 40px;
+                    Label { text: "Leave saving off to use a session-only login."; color: Palette.muted; horizontal-stretch: 1; }
+                    Action {
+                        width: 168px; caption: "Forget saved login"; enabled: !root.busy;
+                        fill: Palette.header; foreground: Palette.ink;
+                        clicked => { root.qb-disconnect(); }
+                    }
+                }
+            }
+        }
+        if root.qb-version != "": Card {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 16px; spacing: 12px;
+                HorizontalLayout {
+                    height: 40px; spacing: 12px;
+                    search := LineEdit {
+                        placeholder-text: "Search torrents by name or hash";
+                        enabled: !root.busy;
+                        edited => { root.qb-search(self.text); }
+                    }
+                    Label { text: root.qb-rows.length == 1 ? "1 torrent" : root.qb-rows.length + " torrents"; color: Palette.muted; }
+                    Action {
+                        caption: "Refresh"; enabled: !root.busy;
+                        clicked => { search.text = ""; root.qb-refresh(); }
+                    }
+                }
+                HorizontalLayout {
+                    height: 40px; spacing: 8px;
+                    Label { text: "Check integrity:"; }
+                    for mode[index] in ["Automatic", "Native only"]: Action {
+                        width: 134px;
+                        caption: mode;
+                        foreground: (index == 0) == root.qb-auto ? Palette.accent : Palette.muted;
+                        fill: (index == 0) == root.qb-auto ? Palette.mint : Palette.header;
+                        clicked => { root.qb-auto = index == 0; }
+                    }
+                    Label {
+                        text: root.qb-auto ? "Use qBittorrent for matching torrents." : "Hash files locally.";
+                        font-size: 13px; color: Palette.muted; wrap: word-wrap; horizontal-stretch: 1;
+                    }
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for row in root.qb-rows: Rectangle {
+                        height: 70px;
+                        HorizontalLayout {
+                            padding: 8px; spacing: 14px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                Label { text: row.name; font-weight: 600; overflow: elide; }
+                                Label { text: row.path; color: Palette.muted; font-size: 12px; overflow: elide; }
+                            }
+                            Label { text: row.status; color: Palette.accent; font-size: 13px; }
+                            Action {
+                                caption: "Open"; enabled: !root.busy;
+                                fill: Palette.mint; foreground: Palette.accent;
+                                clicked => { root.qb-open(row.hash); }
+                            }
+                        }
+                        Rectangle { height: 1px; y: parent.height - 1px; background: Palette.line; }
+                    }
+                }
+            }
+        }
+        Label {
+            height: 58px; wrap: word-wrap;
+            color: root.qb-message != "" && !root.busy ? Palette.danger : Palette.muted;
+            text: root.qb-message != "" ? root.qb-message : root.qb-version == "" ?
+                "Local connection only. You can still open .torrent files without connecting." :
+                "Open loads the current piece map without starting a download. Stop a torrent before checking it. Only v1-compatible metadata is supported.";
+        }
+        if root.qb-version == "": Rectangle { vertical-stretch: 1; }
+    }
+    if root.inspecting: PieceInspector {
+        page: root.piece-page;
+        client-map: root.qb-map;
+        checked: root.qb-checked;
+        torrent-name: root.qb-matched ? root.qb-name : "";
+        client-check(repair) => { root.qb-check(repair); }
+        close => { root.inspecting = false; }
+        inspect(index) => { root.inspect-piece(index); }
+    }
+    if !root.inspecting && !root.library-open: VerticalLayout {
+        padding: 26px;
+        spacing: 16px;
+        HorizontalLayout {
+            height: 44px;
+            spacing: 14px;
+            Rectangle {
+                width: 44px;
+                border-radius: 13px;
+                background: Palette.dark ? Palette.mint : Palette.ink;
+                Path {
+                    x: 9px; y: 9px; width: 26px; height: 26px;
+                    viewbox-width: 26; viewbox-height: 26;
+                    commands: "M2 8 L13 2 L24 8 L13 14 Z M2 13 L13 19 L24 13 M2 18 L13 24 L24 18";
+                    stroke-width: 2px;
+                    stroke: #77e7c5;
+                }
+            }
+            Label { text: "Torrent Cleanup"; font-size: root.width < 920px ? 20px : 25px; font-weight: 700; }
+            Label {
+                text: root.torrent-path == "" || root.width < 920px ? "" : root.manifest.length + " files" +
+                    (root.width < 1050px ? "\n" : "   /   ") + root.torrent-size;
+                color: Palette.muted;
+                horizontal-stretch: 1;
+                horizontal-alignment: right;
+                overflow: elide;
+            }
+            Action {
+                width: 136px;
+                caption: root.qb-version == "" ? "qBittorrent" : "● qBittorrent";
+                enabled: root.editable;
+                fill: Palette.mint; foreground: Palette.accent;
+                clicked => { root.library-open = true; }
+            }
+            Action {
+                width: 108px;
+                caption: Palette.dark ? "Light mode" : "Dark mode";
+                fill: Palette.surface;
+                foreground: Palette.ink;
+                clicked => {
+                    Widgets.color-scheme = Palette.dark ? ColorScheme.light : ColorScheme.dark;
+                }
+            }
+            Action {
+                width: 160px;
+                caption: root.busy ? "Working…" : root.qb-auto && root.qb-matched ? "Force recheck" : "Check integrity";
+                enabled: root.ready && root.editable;
+                clicked => { root.verify(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: 14px;
+            Source {
+                caption: root.qb-imported ? "qBittorrent torrent" : "Torrent file";
+                location: root.torrent-path;
+                hint: "Select a .torrent file";
+                enabled: root.editable;
+                browse => { root.select-torrent(); }
+            }
+            Source {
+                folder: true;
+                caption: "Download folder";
+                location: root.folder-path;
+                hint: "Select files to compare";
+                enabled: root.editable && !root.qb-imported;
+                browse => { root.select-folder(); }
+            }
+        }
+        VerticalLayout {
+            height: (root.piece-page.total > 0 && !root.busy) || root.qb-monitor ? 50px : 36px;
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 10px;
+                Rectangle {
+                    width: 10px;
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: 9px; width: 9px; border-radius: 5px;
+                        background: root.has-issues ? Palette.danger : root.ready ? Palette.accent : #9aadaf;
+                    }
+                }
+                Label {
+                    text: root.status-message;
+                    horizontal-stretch: 1;
+                    color: root.has-issues ? Palette.danger : Palette.muted;
+                    overflow: elide;
+                }
+                Label { text: root.piece-status; color: Palette.accent; font-size: 13px; }
+                if root.piece-page.total > 0 && !root.busy: Action {
+                    width: 158px;
+                    caption: "Piece inspector  ›";
+                    fill: Palette.mint;
+                    foreground: Palette.accent;
+                    enabled: root.editable;
+                    clicked => { root.inspecting = true; }
+                }
+                if root.busy: Label { text: round(root.progress * 100) + "%"; font-weight: 700; }
+                if root.qb-monitor: Action {
+                    caption: "Stop monitoring"; width: 154px;
+                    fill: Palette.surface; foreground: Palette.ink;
+                    clicked => { root.qb-cancel(); }
+                }
+            }
+            Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: Palette.line;
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * root.progress;
+                    border-radius: 2px;
+                    background: root.has-issues ? Palette.danger : Palette.accent;
+                }
+            }
+        }
+        Card {
+            vertical-stretch: 1;
+            VerticalLayout {
+                padding: 1px;
+                HorizontalLayout {
+                    height: 66px;
+                    padding: 13px;
+                    spacing: 6px;
+                    for tab[index] in ["Cleanup   " + root.items.length, "Torrent files   " + root.manifest.length,
+                                      "Missing   " + root.missing.length]: Action {
+                        width: 164px;
+                        caption: tab;
+                        fill: index == root.active-tab ? (Palette.dark ? Palette.accent : Palette.ink) : Palette.canvas;
+                        foreground: index == root.active-tab ? Palette.on-fill :
+                            index == 2 && root.missing.length > 0 ? Palette.danger : Palette.muted;
+                        enabled: !root.confirming;
+                        clicked => { root.active-tab = index; }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.cleanup && root.items.length > 0: Action {
+                        caption: root.selected-count == root.items.length ? "Clear all" : "Select all";
+                        fill: Palette.mint;
+                        foreground: Palette.accent;
+                        enabled: root.editable;
+                        clicked => { root.toggle-all(root.selected-count != root.items.length); }
+                    }
+                }
+                Rectangle {
+                    background: Palette.header;
+                    height: 34px;
+                    HorizontalLayout {
+                        padding-left: root.cleanup ? 60px : 20px;
+                        padding-right: 26px;
+                        spacing: 12px;
+                        Label { text: "RELATIVE PATH"; horizontal-stretch: 1; font-size: 11px; color: Palette.muted; }
+                        Label { text: "STATUS"; width: 106px; font-size: 11px; color: Palette.muted; }
+                        if !root.missing-only: Label { text: "ON DISK"; width: 100px; font-size: 11px; color: Palette.muted; horizontal-alignment: right; }
+                        Label { text: "EXPECTED"; width: 100px; font-size: 11px; color: Palette.muted; horizontal-alignment: right; }
+                        if !root.missing-only: Label { text: "CHANGE"; width: 106px; font-size: 11px; color: Palette.muted; horizontal-alignment: right; }
+                    }
+                }
+                Rectangle {
+                    vertical-stretch: 1;
+                    if root.rows.length == 0: VerticalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        Label {
+                            text: root.cleanup && root.qb-shared ? "Shared folder protected" :
+                                root.missing-only ? (root.ready ? "No missing files" : "Ready to compare") :
+                                !root.cleanup ? "No torrent files" : root.ready ? "Nothing to clean" : "Ready to compare";
+                            font-size: 19px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Label {
+                            text: root.cleanup && root.qb-shared ? "Cleanup is disabled without a dedicated torrent directory." :
+                                root.missing-only ? (root.ready ? "All expected paths are present." : "Choose a torrent and its download folder.") :
+                                !root.cleanup ? "Select a torrent to see its contents." :
+                                root.ready ? "No extra files or empty folders found." : "Extra files and empty folders will appear here.";
+                            horizontal-alignment: center;
+                            color: Palette.muted;
+                        }
+                    }
+                    if root.rows.length > 0: ListView {
+                        for item[index] in root.rows: Rectangle {
+                            height: 46px;
+                            background: item.selected ? Palette.selected : Palette.surface;
+                            HorizontalLayout {
+                                padding-left: 20px;
+                                padding-right: 26px;
+                                spacing: 12px;
+                                if root.cleanup: Rectangle {
+                                    width: 28px;
+                                    Rectangle {
+                                        width: 19px; height: 19px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 5px;
+                                        border-width: 1px;
+                                        border-color: item.selected ? Palette.accent : #8ba2a5;
+                                        background: item.selected ? Palette.accent : Palette.surface;
+                                        if item.selected: Path {
+                                            x: 4px; y: 4px; width: 11px; height: 11px;
+                                            viewbox-width: 11; viewbox-height: 11;
+                                            commands: "M1 5 L4 8 L10 2";
+                                            stroke: Palette.on-fill; stroke-width: 2px;
+                                        }
+                                    }
+                                }
+                                if root.cleanup: Label {
+                                    text: item.path;
+                                    horizontal-stretch: 1;
+                                    wrap: char-wrap;
+                                    overflow: elide;
+                                }
+                                if !root.cleanup: TextInput {
+                                    text: item.path;
+                                    read-only: true;
+                                    single-line: true;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    font-size: 14px;
+                                    color: Palette.ink;
+                                    vertical-alignment: center;
+                                }
+                                Label {
+                                    text: item.kind;
+                                    width: 106px;
+                                    color: item.warning ? Palette.danger : Palette.accent;
+                                    font-size: 13px;
+                                }
+                                if !root.missing-only: Label {
+                                    text: item.current; width: 100px; color: Palette.muted;
+                                    horizontal-alignment: right;
+                                }
+                                Label {
+                                    text: item.expected == "" ? "—" : item.expected;
+                                    width: 100px; color: Palette.muted;
+                                    horizontal-alignment: right;
+                                }
+                                if !root.missing-only: Label {
+                                    text: item.change == "" ? "—" : item.change;
+                                    width: 106px; color: item.warning ? Palette.danger : Palette.muted;
+                                    horizontal-alignment: right;
+                                }
+                            }
+                            if root.cleanup: FocusScope {
+                                enabled: root.editable;
+                                accessible-role: checkbox;
+                                accessible-label: item.path;
+                                accessible-checked: item.selected;
+                                accessible-enabled: root.editable;
+                                accessible-action-default => {
+                                    if root.editable { root.toggle-item(index, !item.selected); }
+                                }
+                                key-pressed(event) => {
+                                    if event.text == " " {
+                                        root.toggle-item(index, !item.selected);
+                                        return accept;
+                                    }
+                                    return reject;
+                                }
+                                Rectangle {
+                                    border-width: parent.has-focus ? 2px : 0px;
+                                    border-color: Palette.focus-ring;
+                                    background: row-hit.has-hover ? Palette.hover : transparent;
+                                    row-hit := TouchArea {
+                                        enabled: root.editable;
+                                        mouse-cursor: pointer;
+                                        clicked => { root.toggle-item(index, !item.selected); }
+                                    }
+                                }
+                            }
+                            Rectangle { height: 1px; y: parent.height - 1px; background: Palette.line; }
+                        }
+                    }
+                }
+                Rectangle { height: 12px; }
+            }
+        }
+        if !root.cleanup: VerticalLayout {
+            height: 48px;
+            Label {
+                text: root.missing-only ? "Missing files are not selected for removal." : "Expected sizes come from the torrent.";
+                font-weight: 600;
+            }
+            Label {
+                text: "To recover missing or suspect pieces, force a recheck in your torrent client, then resume.";
+                color: Palette.muted;
+                font-size: 13px;
+            }
+        }
+        if root.cleanup: HorizontalLayout {
+            height: 48px;
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Label {
+                    text: root.selected-count + " selected   •   " + root.selected-size;
+                    font-size: 16px; font-weight: 700;
+                }
+                Label {
+                    text: root.confirming ? "Recycle entire selected files and remove empty folders?" :
+                        "Files go to the Recycle Bin. Empty subfolders are removed.";
+                    color: Palette.muted; font-size: 13px;
+                }
+            }
+            if root.confirming: Action {
+                caption: "Cancel"; fill: Palette.surface; foreground: Palette.ink;
+                clicked => { root.confirming = false; }
+            }
+            Action {
+                width: 166px;
+                caption: root.confirming ? "Confirm removal" : "Remove selected";
+                fill: Palette.danger;
+                enabled: !root.busy && root.selected-count > 0;
+                clicked => {
+                    if root.confirming {
+                        root.confirming = false;
+                        root.delete-selected();
+                    } else {
+                        root.confirming = true;
+                    }
+                }
+            }
+        }
+    }
+}

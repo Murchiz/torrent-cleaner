@@ -1,0 +1,57 @@
+name: Windows
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Publish a release using the Cargo.toml version
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup default stable
+      - id: version
+        run: |
+          $package = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0]
+          if (!$package.version) { throw 'Missing Cargo package version' }
+          "tag=v$($package.version)" >> $env:GITHUB_OUTPUT
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked
+      - uses: actions/upload-artifact@v6
+        with:
+          name: torclioa-windows
+          path: target/release/torclioa.exe
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.release
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: torclioa-windows
+      - name: Publish the tested executable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+          gh release create "$TAG" torclioa.exe --verify-tag --title "Torrent Cleanup $TAG" --generate-notes

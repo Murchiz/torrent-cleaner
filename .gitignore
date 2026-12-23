@@ -1,0 +1,13 @@
+# Cargo build output and rustfmt backups
+/target/
+**/*.rs.bk
+
+# Local workspace and OS files
+/.delta/
+/.idea/
+/.vs/
+*.suo
+*.swp
+Thumbs.db
+Desktop.ini
+.DS_Store
